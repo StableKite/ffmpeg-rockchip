@@ -35,6 +35,19 @@ branch=$(git ls-remote --heads "$upstream" |
 git clone --depth 1 --branch "$branch" "$upstream" ffmpeg
 git clone --depth 1 --branch codex/av1-loop-filter-gcc15-20261117 https://github.com/StableKite/mpp.git mpp
 git clone --depth 1 https://github.com/airockchip/librga.git rga
+configuration=$(bash ffmpeg/configure --help)
+compatible=()
+for feature in "${features[@]}"; do
+    if grep -Fq -- "$feature " <<< "$configuration"; then
+        compatible+=("$feature")
+        continue
+    fi
+    case "$feature" in
+        # 9.1 dropped the direct glslang integration and the old QSV SDK.
+        --enable-libglslang|--enable-libmfx) printf 'Removed upstream: %s\n' "$feature" ;;
+        *) printf 'Review unsupported Ubuntu configuration option: %s\n' "$feature" >&2; exit 65 ;;
+    esac
+done
 for source in ffmpeg mpp rga; do
     printf '%s %s\n' "$source" "$(git -C "$source" rev-parse HEAD)"
 done > "$out/SOURCES"
@@ -72,7 +85,7 @@ export LIBRARY_PATH="$sdk/usr/lib/$triplet"
 
 cd ffmpeg
 ./configure --prefix=/usr --libdir="/usr/lib/$triplet" --incdir="/usr/include/$triplet" \
-    --enable-shared --disable-static --disable-doc --enable-libdrm "${features[@]}"
+    --enable-shared --disable-static --disable-doc --enable-libdrm "${compatible[@]}"
 make -j"$(nproc)"
 stage="$work/package"
 make DESTDIR="$stage" install

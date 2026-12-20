@@ -38,13 +38,19 @@ for source in qt6-multimedia vtk9 opencv; do
     }
 
     # Keep the distribution package ABI and omit the extra system cv2 module.
+    stage=()
     for deb in ../*.deb; do
         package=$(dpkg-deb -f "$deb" Package)
         case "$package" in
             *-dbgsym|python3-opencv) continue ;;
         esac
+        stage+=("$(realpath "$deb")")
         cp "$deb" "$out/debs/"
     done
+    if [[ $source = vtk9 ]]; then
+        # Stonking OpenCV's Build-Depends includes libvtk9-dev.
+        apt-get install -y --no-install-recommends "${stage[@]}"
+    fi
     cd "$work"
     rm -rf -- "$workdir"
 done
