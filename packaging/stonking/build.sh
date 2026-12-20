@@ -22,6 +22,8 @@ apt-get build-dep -y --arch-only --no-install-recommends -P nocheck ffmpeg
 
 # Preserve Ubuntu's configured codec and filter dependencies on this release.
 ffmpeg -buildconf > "$out/UBUNTU_FFMPEG" 2>&1
+archive_version=$(dpkg-query -W -f '${Version}' ffmpeg)
+dpkg-query -W -f '${Depends}\n' ffmpeg > "$out/UBUNTU_FFMPEG_DEPENDS"
 mapfile -t features < <(sed -nE 's/^ +(--enable-(lib[^ ]*|gpl|version3|gnutls|ladspa|frei0r|openal|opencl|opengl|sdl2|pocketsphinx|lv2|omx|vaapi|vdpau|vulkan|chromaprint))$/\1/p' "$out/UBUNTU_FFMPEG")
 (( ${#features[@]} > 20 ))
 features+=(--enable-rkmpp --enable-rkrga --enable-version3)
@@ -31,7 +33,7 @@ upstream=https://github.com/nyanmisaka/ffmpeg-rockchip.git
 branch=$(git ls-remote --heads "$upstream" |
     sed -nE 's#^[^[:space:]]+[[:space:]]+refs/heads/([0-9]+(\.[0-9]+)+)$#\1#p' |
     sort -V | tail -n 1)
-[[ $branch = 9.1 ]] || { echo "Rockchip branch $branch needs a new package ABI profile" >&2; exit 65; }
+[[ -n $branch ]] || { echo "Rockchip FFmpeg has no version branch" >&2; exit 65; }
 git clone --depth 1 --branch "$branch" "$upstream" ffmpeg
 git clone --depth 1 --branch codex/av1-loop-filter-gcc15-20261117 https://github.com/StableKite/mpp.git mpp
 git clone --depth 1 https://github.com/airockchip/librga.git rga
@@ -108,32 +110,42 @@ cp -a "$work/mpp/LICENSES" "$stage/usr/share/doc/ffmpeg/MPP-LICENSES"
 install -D -m 644 "$work/rga/COPYING" "$stage/usr/share/doc/ffmpeg/COPYING.RGA"
 
 revision=$(git rev-parse --short=12 HEAD)
-version="7:9.1+git$(git show -s --format=%ct HEAD).${revision}-1~stablekite2"
+epoch=
+if [[ $archive_version = *:* ]]; then
+    epoch="${archive_version%%:*}:"
+fi
+version="${epoch}${branch}+git$(git show -s --format=%ct HEAD).${revision}-1~stablekite2"
+dpkg --compare-versions "$version" gt "$archive_version"
 mkdir -p debian "$stage/DEBIAN"
 printf 'Source: ffmpeg\nSection: video\nPriority: optional\nMaintainer: StableKite\n\nPackage: ffmpeg\nArchitecture: arm64\nDescription: Rockchip FFmpeg\n' > debian/control
-python3 - "$stage" "$triplet" "$version" <<'PY'
+python3 - "$stage" "$triplet" "$version" "$out/UBUNTU_FFMPEG_DEPENDS" <<'PY'
 import pathlib
 import re
 import subprocess
 import sys
 
-root, triplet, version = sys.argv[1:]
+root, triplet, version, ubuntu_depends = sys.argv[1:]
 root = pathlib.Path(root)
-matches = {
-    "avcodec": (63, 62), "avdevice": (63, 62), "avfilter": (12, 11),
-    "avformat": (63, 62), "avutil": (61, 60), "swresample": (7, 6), "swscale": (10, 9),
-}
+families = ("avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale")
+archive_dependencies = pathlib.Path(ubuntu_depends).read_text()
+directory = root / "usr/lib" / triplet
 provides, conflicts, replaces, shlibs = [], [], [], []
-for family, (new, old) in matches.items():
+for family in families:
     base = f"lib{family}"
-    library = root / "usr/lib" / triplet / f"{base}.so.{new}"
+    libraries = [path for path in directory.glob(f"{base}.so.*")
+                 if re.fullmatch(rf"{base}\.so\.\d+", path.name)]
+    if len(libraries) != 1:
+        raise ValueError(f"{base} must supply exactly one major SONAME")
+    library = libraries[0]
+    new = library.name.rsplit(".", 1)[-1]
     if not library.resolve(strict=True).is_file():
         raise ValueError(f"{library} is missing")
     dynamic = subprocess.check_output(["readelf", "-d", library], text=True)
     if re.findall(r"\(SONAME\).*\[([^\]]+)\]", dynamic) != [library.name]:
         raise ValueError(f"Incorrect SONAME in {library}")
     provides.extend([f"{base}{new} (= {version})", f"{base}-dev (= {version})"])
-    conflicts.extend([f"{base}{new}", f"{base}{old}", f"{base}-dev"])
+    conflicts.extend([f"{base}{new}", f"{base}-dev"])
+    conflicts.extend(sorted(set(re.findall(rf"\b{base}\d+\b", archive_dependencies)) - {f"{base}{new}"}))
     replaces.extend([f"{base}{new}", f"{base}-dev"])
     shlibs.append(f"{base} {new} ffmpeg (>= {version})")
     pc = library.parent / "pkgconfig" / f"{base}.pc"
@@ -163,7 +175,11 @@ dpkg-shlibdeps "-O$out/FFMPEG_SHLIBS" -xffmpeg "-l$libs" "$stage"/usr/bin/ff* \
     "$libs"/libav*.so "$libs"/libsw*.so "$libs"/librockchip_mpp.so "$libs"/librga.so
 cat "$out/FFMPEG_SHLIBS"
 dependencies=$(sed -n 's/^shlibs:Depends=//p' "$out/FFMPEG_SHLIBS")
-[[ -n $dependencies && $dependencies = *libc6* && $dependencies != *libavcodec62* ]]
+[[ -n $dependencies && $dependencies = *libc6* ]]
+if grep -Eq '\blib(avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale)[0-9]+\b' <<< "$dependencies"; then
+    echo "FFmpeg would depend on another packaged libav provider" >&2
+    exit 1
+fi
 printf 'Depends: libdrm-dev, %s\n' "$dependencies" >>"$stage/DEBIAN/control"
 printf '#!/bin/sh\nset -e\nldconfig\n' > "$stage/DEBIAN/postinst"
 cp "$stage/DEBIAN/postinst" "$stage/DEBIAN/postrm"

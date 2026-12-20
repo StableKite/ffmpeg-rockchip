@@ -8,10 +8,10 @@ import tempfile
 from pathlib import Path
 
 FFMPEG = re.compile(r"lib(?:avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale)\.so\.\d+")
-CORE = {"libavcodec.so.63", "libavformat.so.63", "libavutil.so.61", "libswscale.so.10"}
+CORE = {"libavcodec", "libavformat", "libavutil", "libswscale"}
 TARGETS = {
     "Qt Multimedia": "libffmpegmediaplugin.so",
-    "VTK": "libvtkIOFFMPEG-9.6.so.*",
+    "VTK": "libvtkIOFFMPEG-*.so.*",
     "C++ OpenCV": "libopencv_videoio.so.*",
 }
 
@@ -40,7 +40,7 @@ def verify(packages):
         cli = provider / "usr/bin/ffmpeg"
         libraries = {path.name for path in provider.rglob("*.so.*") if FFMPEG.fullmatch(path.name)}
         cli_dependencies = {name for name in needed(cli) if FFMPEG.fullmatch(name)}
-        if not CORE <= cli_dependencies <= libraries:
+        if not CORE <= {name.partition(".so")[0] for name in cli_dependencies} or not cli_dependencies <= libraries:
             raise ValueError("The provider does not link its own shared libraries")
         for name, pattern in TARGETS.items():
             paths = [path for path in root.rglob(pattern) if path.is_file() and not path.is_symlink()]
@@ -48,7 +48,7 @@ def verify(packages):
                 raise ValueError(f"{name} must supply exactly one {pattern}, found {len(paths)}")
             path = paths[0]
             dependency = {item for item in needed(path) if FFMPEG.fullmatch(item)}
-            if "libavcodec.so.63" not in dependency or not dependency <= libraries:
+            if not any(item.startswith("libavcodec.so.") for item in dependency) or not dependency <= libraries:
                 raise ValueError(f"{name} has a missing or foreign libav dependency: {sorted(dependency)}")
             print(f"{name} {path.name} {' '.join(sorted(dependency))}")
         if list(root.rglob("cv2*.so")):

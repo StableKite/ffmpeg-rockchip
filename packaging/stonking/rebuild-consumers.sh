@@ -38,9 +38,8 @@ for source in qt6-multimedia vtk9 opencv; do
         'Rebuild against the system Rockchip FFmpeg 9 ABI.'
     apt-get build-dep -y --arch-only -P nocheck --no-install-recommends .
     for lib in libavcodec libavformat libavutil libswscale; do
-        [[ $(pkg-config --variable=libdir "$lib") = /usr/lib/aarch64-linux-gnu ]]
+        dpkg-query -S "$(pkg-config --path "$lib")" | grep -Eq '^ffmpeg(:arm64)?: '
     done
-    [[ $(pkg-config --modversion libavcodec) = 63.* ]]
     dpkg-buildpackage -B -us -uc >"$out/$source.build.log" 2>&1 || {
         tail -n 160 "$out/$source.build.log" >&2
         exit 1
@@ -66,14 +65,13 @@ done
 
 python3 "$script_dir/verify.py" "$out/debs" | tee "$out/LINKAGE"
 apt-get -s --no-install-recommends install "$out"/debs/*.deb | tee "$out/INSTALL_PLAN"
-if grep -Eq '^Inst (libavcodec62|libavformat62|libavutil60|python3-opencv)([ :]|$)' "$out/INSTALL_PLAN"; then
+if grep -Eq '^Inst (lib(avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale)[0-9]+|python3-opencv)([ :]|$)' "$out/INSTALL_PLAN"; then
     echo 'APT would reinstall a retired media package' >&2
     exit 1
 fi
 apt-get -y --no-install-recommends install "$out"/debs/*.deb >"$out/install.log" 2>&1
 ldconfig -p | grep -E 'lib(avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale)\.so' | tee "$out/INSTALLED_LIBS"
-if grep -Eq 'lib(av(codec|format|device)\.so\.62|avfilter\.so\.11|avutil\.so\.60|swresample\.so\.6|swscale\.so\.9)([[:space:]]|$)' "$out/INSTALLED_LIBS"; then
-    echo 'Found an old FFmpeg ABI after installing all packages' >&2
-    exit 1
-fi
+while read -r library _ _ path; do
+    dpkg-query -S "$(realpath -e "$path")" | grep -Eq '^ffmpeg(:arm64)?: '
+done < "$out/INSTALLED_LIBS"
 (cd "$out/debs"; sha256sum -- *.deb > SHA256SUMS)

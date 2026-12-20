@@ -8,64 +8,32 @@ permissions:
   contents: read
 
 jobs:
-  provider:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
-    container: arm64v8/ubuntu:stonking
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build and smoke-test the ARM64 Rockchip FFmpeg provider
-        run: bash packaging/stonking/build.sh "$GITHUB_WORKSPACE/out"
-      - name: Save provider build receipts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: stonking-arm64-provider-build
-          path: |
-            out/SOURCES
-            out/UBUNTU_FFMPEG
-            out/FFMPEG_SHLIBS
-          if-no-files-found: ignore
-      - name: Save provider
-        uses: actions/upload-artifact@v4
-        with:
-          name: stonking-arm64-provider
-          path: |
-            out/ffmpeg-rockchip_arm64.deb
-            out/PROVIDER_SHA256
-            out/SOURCES
-            out/FFMPEG
-          if-no-files-found: error
-  consumers:
-    needs: provider
-    if: ${{ !contains(github.event.head_commit.message, '[provider-only]') }}
+  build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 330
     container: arm64v8/ubuntu:stonking
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: stonking-arm64-provider
-          path: out
-      - name: Rebuild and verify Qt Multimedia, VTK and C++ OpenCV
+      - name: Build and verify the Rockchip FFmpeg provider from source
+        run: bash packaging/stonking/build.sh "$GITHUB_WORKSPACE/out"
+      - name: Rebuild and verify Qt Multimedia, VTK and C++ OpenCV from source
+        if: ${{ !contains(github.event.head_commit.message, '[provider-only]') }}
         run: bash packaging/stonking/rebuild-consumers.sh "$GITHUB_WORKSPACE/out"
-      - name: Save build receipts
+      - name: Save verification receipts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: stonking-arm64-media-build
           path: |
             out/SOURCES
+            out/UBUNTU_FFMPEG
+            out/UBUNTU_FFMPEG_DEPENDS
             out/FFMPEG
+            out/FFMPEG_SHLIBS
+            out/PROVIDER_SHA256
             out/*.log
             out/LINKAGE
             out/INSTALL_PLAN
             out/INSTALLED_LIBS
+            out/debs/SHA256SUMS
           if-no-files-found: ignore
-      - name: Save verified packages
-        uses: actions/upload-artifact@v4
-        with:
-          name: stonking-arm64-system-media
-          path: out/debs/
-          if-no-files-found: error
