@@ -38,6 +38,7 @@ jobs:
           if-no-files-found: error
   consumers:
     needs: provider
+    if: ${{ !contains(github.event.head_commit.message, '[provider-only]') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 330
     container: arm64v8/ubuntu:stonking

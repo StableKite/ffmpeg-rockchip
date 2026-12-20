@@ -95,6 +95,10 @@ stage="$PWD/debian/ffmpeg"
 mkdir -p "$stage"
 make DESTDIR="$stage" install
 cp -a "$sdk/usr/lib/$triplet"/librockchip_mpp.so* "$sdk/usr/lib/$triplet/librga.so" "$stage/usr/lib/$triplet/"
+cp -a "$sdk/usr/include/rockchip" "$sdk/usr/include/rga" "$stage/usr/include/"
+install -m 644 "$sdk/usr/lib/$triplet/pkgconfig/"{rockchip_mpp,librga}.pc "$stage/usr/lib/$triplet/pkgconfig/"
+# libavutil installs hwcontext_rkmpp.h, which includes drm_fourcc.h.
+sed -i '/^Requires.private:/s/$/ libdrm/' "$stage/usr/lib/$triplet/pkgconfig/libavutil.pc"
 find "$stage/usr/lib/$triplet" -type f -name '*.so*' -exec strip --strip-unneeded {} +
 for program in ffmpeg ffplay ffprobe; do
     test -x "$stage/usr/bin/$program"
@@ -104,7 +108,7 @@ cp -a "$work/mpp/LICENSES" "$stage/usr/share/doc/ffmpeg/MPP-LICENSES"
 install -D -m 644 "$work/rga/COPYING" "$stage/usr/share/doc/ffmpeg/COPYING.RGA"
 
 revision=$(git rev-parse --short=12 HEAD)
-version="7:9.1+git$(git show -s --format=%ct HEAD).${revision}-1~stablekite1"
+version="7:9.1+git$(git show -s --format=%ct HEAD).${revision}-1~stablekite2"
 mkdir -p debian "$stage/DEBIAN"
 printf 'Source: ffmpeg\nSection: video\nPriority: optional\nMaintainer: StableKite\n\nPackage: ffmpeg\nArchitecture: arm64\nDescription: Rockchip FFmpeg\n' > debian/control
 python3 - "$stage" "$triplet" "$version" <<'PY'
@@ -160,7 +164,7 @@ dpkg-shlibdeps "-O$out/FFMPEG_SHLIBS" -xffmpeg "-l$libs" "$stage"/usr/bin/ff* \
 cat "$out/FFMPEG_SHLIBS"
 dependencies=$(sed -n 's/^shlibs:Depends=//p' "$out/FFMPEG_SHLIBS")
 [[ -n $dependencies && $dependencies = *libc6* && $dependencies != *libavcodec62* ]]
-printf 'Depends: %s\n' "$dependencies" >>"$stage/DEBIAN/control"
+printf 'Depends: libdrm-dev, %s\n' "$dependencies" >>"$stage/DEBIAN/control"
 printf '#!/bin/sh\nset -e\nldconfig\n' > "$stage/DEBIAN/postinst"
 cp "$stage/DEBIAN/postinst" "$stage/DEBIAN/postrm"
 chmod 755 "$stage/DEBIAN/postinst" "$stage/DEBIAN/postrm"
@@ -169,4 +173,9 @@ apt-get -y --no-install-recommends install "$out/ffmpeg-rockchip_arm64.deb"
 /usr/bin/ffmpeg -version > "$out/FFMPEG"
 /usr/bin/ffmpeg -hide_banner -decoders | grep -F rkmpp
 /usr/bin/ffmpeg -hide_banner -encoders | grep -F rkmpp
+unset PKG_CONFIG_PATH CPATH LIBRARY_PATH
+printf '#include <libavutil/hwcontext_rkmpp.h>\n' |
+    cc -Werror -fsyntax-only $(pkg-config --cflags libavutil) -x c -
+printf '#include <im2d.h>\n' |
+    c++ -Werror -fsyntax-only $(pkg-config --cflags librga rockchip_mpp) -x c++ -
 (cd "$out"; sha256sum -- ffmpeg-rockchip_arm64.deb > PROVIDER_SHA256)
