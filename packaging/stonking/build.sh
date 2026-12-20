@@ -176,6 +176,6 @@ apt-get -y --no-install-recommends install "$out/ffmpeg-rockchip_arm64.deb"
 unset PKG_CONFIG_PATH CPATH LIBRARY_PATH
 printf '#include <libavutil/hwcontext_rkmpp.h>\n' |
     cc -Werror -fsyntax-only $(pkg-config --cflags libavutil) -x c -
-printf '#include <im2d.h>\n' |
+printf '#include <cstddef>\n#include <im2d.h>\n' |
     c++ -Werror -fsyntax-only $(pkg-config --cflags librga rockchip_mpp) -x c++ -
 (cd "$out"; sha256sum -- ffmpeg-rockchip_arm64.deb > PROVIDER_SHA256)
