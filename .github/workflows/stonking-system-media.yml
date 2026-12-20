@@ -24,6 +24,7 @@ jobs:
           path: |
             out/SOURCES
             out/FFMPEG
+            out/UBUNTU_FFMPEG
             out/*.log
             out/LINKAGE
           if-no-files-found: ignore

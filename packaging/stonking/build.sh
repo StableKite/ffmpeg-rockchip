@@ -22,7 +22,8 @@ apt-get install -y --no-install-recommends \
 apt-get build-dep -y --arch-only --no-install-recommends -P nocheck ffmpeg
 
 # Preserve Ubuntu's configured codec and filter dependencies on this release.
-mapfile -t features < <(ffmpeg -buildconf 2>&1 | sed -nE 's/^ +(--enable-(lib[^ ]*|gpl|version3|gnutls|ladspa|frei0r|openal|opencl|opengl|sdl2|pocketsphinx|lv2|omx|vaapi|vdpau|vulkan|chromaprint))$/\1/p')
+ffmpeg -buildconf > "$out/UBUNTU_FFMPEG" 2>&1
+mapfile -t features < <(sed -nE 's/^ +(--enable-(lib[^ ]*|gpl|version3|gnutls|ladspa|frei0r|openal|opencl|opengl|sdl2|pocketsphinx|lv2|omx|vaapi|vdpau|vulkan|chromaprint))$/\1/p' "$out/UBUNTU_FFMPEG")
 (( ${#features[@]} > 20 ))
 features+=(--enable-rkmpp --enable-rkrga --enable-version3)
 
@@ -37,17 +38,21 @@ git clone --depth 1 --branch codex/av1-loop-filter-gcc15-20261117 https://github
 git clone --depth 1 https://github.com/airockchip/librga.git rga
 configuration=$(bash ffmpeg/configure --help)
 compatible=()
+unsupported=()
 for feature in "${features[@]}"; do
-    if grep -Fq -- "$feature " <<< "$configuration"; then
+    if grep -Fq -e "$feature " -e "--disable-${feature#--enable-} " <<< "$configuration"; then
         compatible+=("$feature")
         continue
     fi
     case "$feature" in
-        # 9.1 dropped the direct glslang integration and the old QSV SDK.
-        --enable-libglslang|--enable-libmfx) printf 'Removed upstream: %s\n' "$feature" ;;
-        *) printf 'Review unsupported Ubuntu configuration option: %s\n' "$feature" >&2; exit 65 ;;
+        --enable-libglslang|--enable-libmfx|--enable-opengl) printf 'Removed upstream: %s\n' "$feature" ;;
+        *) unsupported+=("$feature") ;;
     esac
 done
+if (( ${#unsupported[@]} )); then
+    printf 'Review unsupported Ubuntu configuration options: %s\n' "${unsupported[*]}" >&2
+    exit 65
+fi
 for source in ffmpeg mpp rga; do
     printf '%s %s\n' "$source" "$(git -C "$source" rev-parse HEAD)"
 done > "$out/SOURCES"
