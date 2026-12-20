@@ -3,7 +3,6 @@ set -euo pipefail
 
 [[ $# = 1 ]] || { echo "usage: $0 OUTPUT" >&2; exit 64; }
 [[ $(dpkg --print-architecture) = arm64 ]] || { echo 'Native Ubuntu arm64 required' >&2; exit 65; }
-script_dir=$(dirname "$(realpath "$0")")
 . /etc/os-release
 [[ $ID = ubuntu && $VERSION_CODENAME = stonking ]]
 out=$(realpath -m "$1")
@@ -92,7 +91,8 @@ cd ffmpeg
 ./configure --prefix=/usr --libdir="/usr/lib/$triplet" --incdir="/usr/include/$triplet" \
     --enable-shared --disable-static --disable-doc --enable-libdrm "${compatible[@]}"
 make -j"$(nproc)"
-stage="$work/package"
+stage="$PWD/debian/ffmpeg"
+mkdir -p "$stage"
 make DESTDIR="$stage" install
 cp -a "$sdk/usr/lib/$triplet"/librockchip_mpp.so* "$sdk/usr/lib/$triplet/librga.so" "$stage/usr/lib/$triplet/"
 find "$stage/usr/lib/$triplet" -type f -name '*.so*' -exec strip --strip-unneeded {} +
@@ -104,7 +104,7 @@ cp -a "$work/mpp/LICENSES" "$stage/usr/share/doc/ffmpeg/MPP-LICENSES"
 install -D -m 644 "$work/rga/COPYING" "$stage/usr/share/doc/ffmpeg/COPYING.RGA"
 
 revision=$(git rev-parse --short=12 HEAD)
-version="7:9.1+git${revision}-1~stablekite1"
+version="7:9.1+git$(git show -s --format=%ct HEAD).${revision}-1~stablekite1"
 mkdir -p debian "$stage/DEBIAN"
 printf 'Source: ffmpeg\nSection: video\nPriority: optional\nMaintainer: StableKite\n\nPackage: ffmpeg\nArchitecture: arm64\nDescription: Rockchip FFmpeg\n' > debian/control
 python3 - "$stage" "$triplet" "$version" <<'PY'
@@ -144,7 +144,7 @@ shlibs.append(f"librga 0 ffmpeg (>= {version})")
 pathlib.Path("debian/shlibs.local").write_text("\n".join(shlibs) + "\n")
 header = [
     "Package: ffmpeg", f"Version: {version}", "Architecture: arm64", "Section: video",
-    "Priority: optional", "Maintainer: StableKite",
+    "Priority: optional", "Maintainer: StableKite <StableKite@users.noreply.github.com>",
     "Provides: " + ", ".join(provides),
     "Conflicts: " + ", ".join(conflicts),
     "Replaces: " + ", ".join(replaces),
@@ -155,10 +155,12 @@ header = [
 PY
 libs="$stage/usr/lib/$triplet"
 # Inspect actual system dependencies rather than declaring them by hand.
-dependencies=$(dpkg-shlibdeps -O -x ffmpeg "-l$libs" "$stage"/usr/bin/ff* \
-    "$libs"/libav*.so "$libs"/libsw*.so "$libs"/librockchip_mpp.so "$libs"/librga.so)
-[[ $dependencies == shlibs:Depends=* ]]
-printf 'Depends: %s\n' "${dependencies#shlibs:Depends=}" >>"$stage/DEBIAN/control"
+dpkg-shlibdeps "-O$out/FFMPEG_SHLIBS" -xffmpeg "-l$libs" "$stage"/usr/bin/ff* \
+    "$libs"/libav*.so "$libs"/libsw*.so "$libs"/librockchip_mpp.so "$libs"/librga.so
+cat "$out/FFMPEG_SHLIBS"
+dependencies=$(sed -n 's/^shlibs:Depends=//p' "$out/FFMPEG_SHLIBS")
+[[ -n $dependencies && $dependencies = *libc6* && $dependencies != *libavcodec62* ]]
+printf 'Depends: %s\n' "$dependencies" >>"$stage/DEBIAN/control"
 printf '#!/bin/sh\nset -e\nldconfig\n' > "$stage/DEBIAN/postinst"
 cp "$stage/DEBIAN/postinst" "$stage/DEBIAN/postrm"
 chmod 755 "$stage/DEBIAN/postinst" "$stage/DEBIAN/postrm"
@@ -167,5 +169,4 @@ apt-get -y --no-install-recommends install "$out/ffmpeg-rockchip_arm64.deb"
 /usr/bin/ffmpeg -version > "$out/FFMPEG"
 /usr/bin/ffmpeg -hide_banner -decoders | grep -F rkmpp
 /usr/bin/ffmpeg -hide_banner -encoders | grep -F rkmpp
-
-bash "$script_dir/rebuild-consumers.sh" "$out"
+(cd "$out"; sha256sum -- ffmpeg-rockchip_arm64.deb > PROVIDER_SHA256)

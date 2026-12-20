@@ -8,7 +8,16 @@ trap 'rm -rf -- "$work"' EXIT
 
 export DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck"
 export DEB_BUILD_PROFILES=nocheck
+export LC_ALL=C.UTF-8
+export DEBIAN_FRONTEND=noninteractive
 unset LD_LIBRARY_PATH PKG_CONFIG_PATH PKG_CONFIG_LIBDIR CPATH LIBRARY_PATH
+
+(cd "$out"; sha256sum --strict -c PROVIDER_SHA256)
+sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+apt-get update
+apt-get install -y --no-install-recommends build-essential debhelper devscripts \
+    ca-certificates pkgconf python3 "$out/ffmpeg-rockchip_arm64.deb"
+apt-mark hold ffmpeg
 
 mkdir "$out/debs"
 cp "$out/ffmpeg-rockchip_arm64.deb" "$out/debs/"
@@ -56,4 +65,15 @@ for source in qt6-multimedia vtk9 opencv; do
 done
 
 python3 "$script_dir/verify.py" "$out/debs" | tee "$out/LINKAGE"
+apt-get -s --no-install-recommends install "$out"/debs/*.deb | tee "$out/INSTALL_PLAN"
+if grep -Eq '^Inst (libavcodec62|libavformat62|libavutil60|python3-opencv)([ :]|$)' "$out/INSTALL_PLAN"; then
+    echo 'APT would reinstall a retired media package' >&2
+    exit 1
+fi
+apt-get -y --no-install-recommends install "$out"/debs/*.deb >"$out/install.log" 2>&1
+ldconfig -p | grep -E 'lib(avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale)\.so' | tee "$out/INSTALLED_LIBS"
+if grep -Eq 'lib(av(codec|format|device)\.so\.62|avfilter\.so\.11|avutil\.so\.60|swresample\.so\.6|swscale\.so\.9)([[:space:]]|$)' "$out/INSTALLED_LIBS"; then
+    echo 'Found an old FFmpeg ABI after installing all packages' >&2
+    exit 1
+fi
 (cd "$out/debs"; sha256sum -- *.deb > SHA256SUMS)
