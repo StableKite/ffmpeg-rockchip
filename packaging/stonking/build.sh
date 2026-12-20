@@ -68,13 +68,19 @@ DESTDIR="$sdk" cmake --install mpp-build
 install -d "$sdk/usr/lib/$triplet/pkgconfig" "$sdk/usr/include/rga"
 install -m 644 rga/include/*.h "$sdk/usr/include/rga/"
 install -m 644 rga/libs/Linux/gcc-aarch64/librga.so "$sdk/usr/lib/$triplet/"
+read -r rga_major rga_minor rga_revision < <(
+    printf 'RGA_API_MAJOR_VERSION RGA_API_MINOR_VERSION RGA_API_REVISION_VERSION\n' |
+        cc -E -P -include rga/include/im2d_version.h -x c -
+)
+rga_version="$rga_major.$rga_minor.$rga_revision"
+[[ $rga_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 cat > "$sdk/usr/lib/$triplet/pkgconfig/librga.pc" <<EOF
 prefix=/usr
 libdir=\${prefix}/lib/$triplet
 includedir=\${prefix}/include/rga
 Name: librga
 Description: Rockchip RGA
-Version: 1.10.4
+Version: $rga_version
 Libs: -L\${libdir} -lrga
 Cflags: -I\${includedir}
 EOF
