@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ $# = 1 ]] || { echo "usage: $0 OUTPUT" >&2; exit 64; }
+[[ $(dpkg --print-architecture) = arm64 ]] || { echo 'Native Ubuntu arm64 required' >&2; exit 65; }
+script_dir=$(dirname "$(realpath "$0")")
+. /etc/os-release
+[[ $ID = ubuntu && $VERSION_CODENAME = stonking ]]
+out=$(realpath -m "$1")
+mkdir -p "$out"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+export DEBIAN_FRONTEND=noninteractive
+export DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck"
+export LC_ALL=C.UTF-8
+sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+apt-get update
+apt-get install -y --no-install-recommends \
+    build-essential debhelper devscripts git ca-certificates cmake ninja-build pkgconf \
+    nasm sudo libdrm-dev libudev-dev python3 ffmpeg
+apt-get build-dep -y --arch-only --no-install-recommends -P nocheck ffmpeg
+
+# Preserve Ubuntu's configured codec and filter dependencies on this release.
+mapfile -t features < <(ffmpeg -buildconf 2>&1 | sed -nE 's/^ +(--enable-(lib[^ ]*|gpl|version3|gnutls|ladspa|frei0r|openal|opencl|opengl|sdl2|pocketsphinx|lv2|omx|vaapi|vdpau|vulkan|chromaprint))$/\1/p')
+(( ${#features[@]} > 20 ))
+features+=(--enable-rkmpp --enable-rkrga --enable-version3)
+
+cd "$work"
+upstream=https://github.com/nyanmisaka/ffmpeg-rockchip.git
+branch=$(git ls-remote --heads "$upstream" |
+    sed -nE 's#^[^[:space:]]+[[:space:]]+refs/heads/([0-9]+(\.[0-9]+)+)$#\1#p' |
+    sort -V | tail -n 1)
+[[ $branch = 9.1 ]] || { echo "Rockchip branch $branch needs a new package ABI profile" >&2; exit 65; }
+git clone --depth 1 --branch "$branch" "$upstream" ffmpeg
+git clone --depth 1 --branch codex/av1-loop-filter-gcc15-20261117 https://github.com/StableKite/mpp.git mpp
+git clone --depth 1 https://github.com/airockchip/librga.git rga
+for source in ffmpeg mpp rga; do
+    printf '%s %s\n' "$source" "$(git -C "$source" rev-parse HEAD)"
+done > "$out/SOURCES"
+
+triplet=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+sdk="$work/rockchip"
+cmake -S mpp -B mpp-build -GNinja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR="lib/$triplet" \
+    -DRKPLATFORM=ON -DHAVE_DRM=ON -DBUILD_TEST=OFF
+cmake --build mpp-build
+DESTDIR="$sdk" cmake --install mpp-build
+install -d "$sdk/usr/lib/$triplet/pkgconfig" "$sdk/usr/include/rga"
+install -m 644 rga/include/*.h "$sdk/usr/include/rga/"
+install -m 644 rga/libs/Linux/gcc-aarch64/librga.so "$sdk/usr/lib/$triplet/"
+cat > "$sdk/usr/lib/$triplet/pkgconfig/librga.pc" <<EOF
+prefix=/usr
+libdir=\${prefix}/lib/$triplet
+includedir=\${prefix}/include/rga
+Name: librga
+Description: Rockchip RGA
+Version: 1.10.4
+Libs: -L\${libdir} -lrga
+Cflags: -I\${includedir}
+EOF
+# Native pkg-config also sees Ubuntu's codec development libraries.
+# The two Rockchip packages must resolve into the staged SDK.
+export PKG_CONFIG_PATH="$sdk/usr/lib/$triplet/pkgconfig"
+export PKG_CONFIG_SYSROOT_DIR="$sdk"
+for module in rockchip_mpp librga; do
+    pkg-config --path "$module" | grep -Fx "$PKG_CONFIG_PATH/$module.pc"
+done
+unset PKG_CONFIG_SYSROOT_DIR
+export CPATH="$sdk/usr/include:$sdk/usr/include/rockchip:$sdk/usr/include/rga"
+export LIBRARY_PATH="$sdk/usr/lib/$triplet"
+
+cd ffmpeg
+./configure --prefix=/usr --libdir="/usr/lib/$triplet" --incdir="/usr/include/$triplet" \
+    --enable-shared --disable-static --disable-doc --enable-libdrm "${features[@]}"
+make -j"$(nproc)"
+stage="$work/package"
+make DESTDIR="$stage" install
+cp -a "$sdk/usr/lib/$triplet"/librockchip_mpp.so* "$sdk/usr/lib/$triplet/librga.so" "$stage/usr/lib/$triplet/"
+find "$stage/usr/lib/$triplet" -type f -name '*.so*' -exec strip --strip-unneeded {} +
+for program in ffmpeg ffplay ffprobe; do
+    test -x "$stage/usr/bin/$program"
+done
+install -D -m 644 COPYING.GPLv3 "$stage/usr/share/doc/ffmpeg/COPYING.FFmpeg"
+cp -a "$work/mpp/LICENSES" "$stage/usr/share/doc/ffmpeg/MPP-LICENSES"
+install -D -m 644 "$work/rga/COPYING" "$stage/usr/share/doc/ffmpeg/COPYING.RGA"
+
+revision=$(git rev-parse --short=12 HEAD)
+version="7:9.1+git${revision}-1~stablekite1"
+mkdir -p debian "$stage/DEBIAN"
+printf 'Source: ffmpeg\nSection: video\nPriority: optional\nMaintainer: StableKite\n\nPackage: ffmpeg\nArchitecture: arm64\nDescription: Rockchip FFmpeg\n' > debian/control
+python3 - "$stage" "$triplet" "$version" <<'PY'
+import pathlib
+import re
+import subprocess
+import sys
+
+root, triplet, version = sys.argv[1:]
+root = pathlib.Path(root)
+matches = {
+    "avcodec": (63, 62), "avdevice": (63, 62), "avfilter": (12, 11),
+    "avformat": (63, 62), "avutil": (61, 60), "swresample": (7, 6), "swscale": (10, 9),
+}
+provides, conflicts, replaces, shlibs = [], [], [], []
+for family, (new, old) in matches.items():
+    base = f"lib{family}"
+    library = root / "usr/lib" / triplet / f"{base}.so.{new}"
+    if not library.resolve(strict=True).is_file():
+        raise ValueError(f"{library} is missing")
+    dynamic = subprocess.check_output(["readelf", "-d", library], text=True)
+    if re.findall(r"\(SONAME\).*\[([^\]]+)\]", dynamic) != [library.name]:
+        raise ValueError(f"Incorrect SONAME in {library}")
+    provides.extend([f"{base}{new} (= {version})", f"{base}-dev (= {version})"])
+    conflicts.extend([f"{base}{new}", f"{base}{old}", f"{base}-dev"])
+    replaces.extend([f"{base}{new}", f"{base}-dev"])
+    shlibs.append(f"{base} {new} ffmpeg (>= {version})")
+    pc = library.parent / "pkgconfig" / f"{base}.pc"
+    if not pc.is_file():
+        raise ValueError(f"Missing development metadata {pc}")
+(root / "DEBIAN/shlibs").write_text("\n".join(shlibs) + "\n")
+# Only these exact private libraries need local mappings for dpkg-shlibdeps.
+for library in sorted((root / "usr/lib" / triplet).glob("librockchip_mpp.so*")):
+    if re.fullmatch(r"librockchip_mpp\.so\.\d+", library.name):
+        shlibs.append(f"librockchip_mpp {library.name.rsplit('.', 1)[-1]} ffmpeg (>= {version})")
+shlibs.append(f"librga 0 ffmpeg (>= {version})")
+pathlib.Path("debian/shlibs.local").write_text("\n".join(shlibs) + "\n")
+header = [
+    "Package: ffmpeg", f"Version: {version}", "Architecture: arm64", "Section: video",
+    "Priority: optional", "Maintainer: StableKite",
+    "Provides: " + ", ".join(provides),
+    "Conflicts: " + ", ".join(conflicts),
+    "Replaces: " + ", ".join(replaces),
+    "Description: Rockchip FFmpeg, shared libraries and development headers",
+    " FFmpeg with Rockchip MPP/RGA and one system-wide libav ABI.",
+]
+(root / "DEBIAN/control").write_text("\n".join(header) + "\n")
+PY
+libs="$stage/usr/lib/$triplet"
+# Inspect actual system dependencies rather than declaring them by hand.
+dependencies=$(dpkg-shlibdeps -O -x ffmpeg "-l$libs" "$stage"/usr/bin/ff* \
+    "$libs"/libav*.so "$libs"/libsw*.so "$libs"/librockchip_mpp.so "$libs"/librga.so)
+[[ $dependencies == shlibs:Depends=* ]]
+printf 'Depends: %s\n' "${dependencies#shlibs:Depends=}" >>"$stage/DEBIAN/control"
+printf '#!/bin/sh\nset -e\nldconfig\n' > "$stage/DEBIAN/postinst"
+cp "$stage/DEBIAN/postinst" "$stage/DEBIAN/postrm"
+chmod 755 "$stage/DEBIAN/postinst" "$stage/DEBIAN/postrm"
+dpkg-deb --root-owner-group --build "$stage" "$out/ffmpeg-rockchip_arm64.deb"
+apt-get -y --no-install-recommends install "$out/ffmpeg-rockchip_arm64.deb"
+/usr/bin/ffmpeg -version > "$out/FFMPEG"
+/usr/bin/ffmpeg -hide_banner -decoders | grep -F rkmpp
+/usr/bin/ffmpeg -hide_banner -encoders | grep -F rkmpp
+
+bash "$script_dir/rebuild-consumers.sh" "$out"

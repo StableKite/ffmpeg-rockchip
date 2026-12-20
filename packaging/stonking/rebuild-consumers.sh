@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+out=$(realpath "$1")
+script_dir=$(dirname "$(realpath "$0")")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+export DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck"
+export DEB_BUILD_PROFILES=nocheck
+unset LD_LIBRARY_PATH PKG_CONFIG_PATH PKG_CONFIG_LIBDIR CPATH LIBRARY_PATH
+
+mkdir "$out/debs"
+cp "$out/ffmpeg-rockchip_arm64.deb" "$out/debs/"
+for source in qt6-multimedia vtk9 opencv; do
+    workdir="$work/$source"
+    mkdir "$workdir"
+    cd "$workdir"
+    apt-get source --download-only "$source"
+    dsc=(*.dsc)
+    [[ ${#dsc[@]} = 1 ]]
+    dpkg-source -x "${dsc[0]}" source
+    cd source
+    previous=$(dpkg-parsechangelog --show-field Version)
+    printf '%s %s\n' "$source" "$previous" >> "$out/SOURCES"
+    export DEBFULLNAME=StableKite
+    export DEBEMAIL=StableKite@users.noreply.github.com
+    dch --force-distribution --distribution stonking --newversion "${previous}+stablekite1" \
+        'Rebuild against the system Rockchip FFmpeg 9 ABI.'
+    apt-get build-dep -y --arch-only -P nocheck --no-install-recommends .
+    for lib in libavcodec libavformat libavutil libswscale; do
+        [[ $(pkg-config --variable=libdir "$lib") = /usr/lib/aarch64-linux-gnu ]]
+    done
+    [[ $(pkg-config --modversion libavcodec) = 63.* ]]
+    dpkg-buildpackage -B -us -uc >"$out/$source.build.log" 2>&1 || {
+        tail -n 160 "$out/$source.build.log" >&2
+        exit 1
+    }
+
+    # Keep the distribution package ABI and omit the extra system cv2 module.
+    for deb in ../*.deb; do
+        package=$(dpkg-deb -f "$deb" Package)
+        case "$package" in
+            *-dbgsym|python3-opencv) continue ;;
+        esac
+        cp "$deb" "$out/debs/"
+    done
+    cd "$work"
+    rm -rf -- "$workdir"
+done
+
+python3 "$script_dir/verify.py" "$out/debs" | tee "$out/LINKAGE"
+(cd "$out/debs"; sha256sum -- *.deb > SHA256SUMS)

@@ -1,0 +1,35 @@
+name: Ubuntu Stonking ARM64 system media
+on:
+  push:
+    branches: [codex/stonking-system-media]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    container: arm64v8/ubuntu:stonking
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify the ARM64 .deb bundle
+        run: bash packaging/stonking/build.sh "$GITHUB_WORKSPACE/out"
+      - name: Save build receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stonking-arm64-media-build
+          path: |
+            out/SOURCES
+            out/FFMPEG
+            out/*.log
+            out/LINKAGE
+          if-no-files-found: ignore
+      - name: Save verified packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: stonking-arm64-system-media
+          path: out/debs/
+          if-no-files-found: error
